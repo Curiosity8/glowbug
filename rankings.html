@@ -1,0 +1,22 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Glowbug Tug rankings</title>
+<style>body{background:#0a1526;color:#eefbf3;font-family:system-ui,sans-serif;max-width:520px;margin:auto;padding:16px}a{color:#9fe}td,th{padding:6px 12px;text-align:left}</style></head><body>
+<a href="index.html">Back to game</a><h1>Rankings</h1><table id="t"></table><h2>Recent matches</h2><ul id="m"></ul>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="config.js"></script>
+<script>
+const row=(cells,tag)=>{const r=document.getElementById('t').insertRow();for(const c of cells){const e=document.createElement(tag||'td');e.textContent=c;r.append(e)}};
+if(CONFIG.apiKey)firebase.firestore().collection('matches').orderBy('at').get().then(q=>{
+  const P={},all=q.docs.map(d=>d.data());
+  for(const g of all){
+    if(!g.rated)continue;
+    const [a,b]=g.players.map((id,i)=>{P[id]=P[id]||{elo:1000,w:0,l:0,d:0};P[id].name=g.names[i];return P[id]});
+    const result=g.winner<0?.5:g.winner==0?1:0,change=32*(result-1/(1+10**((b.elo-a.elo)/400)));
+    a.elo+=change;b.elo-=change;
+    if(g.winner<0){a.d++;b.d++}else{(g.winner?b:a).w++;(g.winner?a:b).l++}
+  }
+  row(['#','Player','Elo','W','L','D'],'th');
+  Object.values(P).sort((a,b)=>b.elo-a.elo).forEach((p,i)=>row([i+1,p.name,Math.round(p.elo),p.w,p.l,p.d]));
+  for(const g of all.slice(-20).reverse()){const li=document.createElement('li');li.textContent=g.names[0]+' '+g.scores[0]+' : '+g.scores[1]+' '+g.names[1]+(g.reason=='forfeit'?' (forfeit)':'')+(g.rated?' · rated':'');document.getElementById('m').append(li)}
+});
+</script></body></html>

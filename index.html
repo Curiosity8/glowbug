@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Glowbug Tug</title>
+<meta name="claude:search" content="A two-player or solo marker game where you place lures on a pond to attract floating fireflies in chain reactions over ten rounds. Coral and aqua lines show who caught what.">
+<link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+body{margin:0;background:#0a1526;color:#eefbf3;font-family:Fredoka,system-ui,sans-serif;text-align:center}
+main{width:min(100%,640px,95vh);min-width:min(100%,300px);margin:auto;padding:8px;box-sizing:border-box}
+header{display:flex;justify-content:space-between;font-weight:600;font-size:1.2rem}
+#a{color:#ff3b4e}#b{color:#7dd3ff}
+p{margin:6px 0;min-height:1.4em}
+.board{position:relative}
+canvas{width:100%;display:block;background:radial-gradient(circle at 70% 20%,#1b3552,#07101f);border-radius:24px;touch-action:none;cursor:crosshair}
+#cover{position:absolute;inset:0;display:flex;flex-direction:column;gap:12px;align-items:center;justify-content:center;padding:20px;background:#07101fee;border-radius:24px}
+#cover[hidden]{display:none}
+h1{margin:0;font-size:2.2rem}
+button{font:600 1.1rem Fredoka,system-ui,sans-serif;padding:12px 24px;border:0;border-radius:99px;background:#f4f7a1;color:#123c46;cursor:pointer}
+#next{margin:10px}
+#cover{position:fixed;z-index:20;overflow:auto;justify-content:safe center;border-radius:0}
+</style></head><body><main>
+<header><span id="a"></span><span id="r"></span><span id="b"></span></header>
+<p id="msg" aria-live="polite"></p>
+<div class="board"><canvas id="c" width="900" height="720"></canvas>
+<div id="cover"><h1>Glowbug Tug</h1><div>Place markers. Claim the most fireflies over 10 rounds.</div>
+<button id="two">Play with a friend</button><button id="solo">Play against the computer</button>
+
+<p><button id="login" hidden>Sign in with Google</button> <span id="who"></span></p>
+<div id="lobby"></div><a href="rankings.html" style="color:#9fe">Rankings</a>
+</div></div>
+<button id="next" hidden></button>
+<button id="mute">Turn sound off</button>
+</main>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="config.js"></script>
+<script>
+const $=id=>document.getElementById(id),x=$('c').getContext('2d');
+const W=450,H=360,ZONE=36,COL=['#ff3b4e','#4fc3ff'];
+let bugs=[],lures=[],pending=[],total=[0,0],now=[0,0],round=1,turn=0,wave=0,cpu=false,state='idle',t=0,end=0,last=0;
+let net=null,seed=1,acc=0;
+const names=()=>net?net.names:['Player 1',cpu?'Computer':'Player 2'];
+// Seeded random numbers, so both devices get the same bugs.
+const rnd=()=>net?(seed=seed*48271%2147483647)/2147483647:Math.random();
+const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+// Every marker spreads at once; a shorter hop is much faster, and each bug goes to whoever arrives first.
+function grow(ms){
+  const res=new Map(),best=new Map(),left=new Set(bugs);
+  const offer=(from,at,p)=>{for(const b of left){const a=at+.013+dist(from,b)**2/15000;if(!best.has(b)||a<best.get(b).at)best.set(b,{at:a,from,start:at,p})}};
+  for(const m of ms)offer(m,0,m.p);
+  while(left.size&&best.size){
+    let n,v;for(const b of left){const c=best.get(b);if(!v||c.at<v.at){n=b;v=c}}
+    left.delete(n);res.set(n,v);offer(n,v.at,v.p);
+  }
+  return res;
+}
+function hud(){
+  const n=names(),f=p=>total[p]+(state=='done'?'':' (+'+now[p]+')');
+  $('a').textContent=n[0]+' '+f(0);$('b').textContent=n[1]+' '+f(1);$('r').textContent=round+'/10';
+}
+function newRound(){
+  if(net)seed=net.seed+round*7919;
+  bugs=Array.from({length:80},()=>({x:10+rnd()*(W-20),y:10+rnd()*(H-20),vx:(rnd()-.5)*60,vy:(rnd()-.5)*60}));
+  lures=[];pending=[];wave=0;now=[0,0];$('next').hidden=true;
+  state='watch';hud();$('msg').textContent='Watch the fireflies…';t=0;
+}
+function ask(p){
+  turn=net?net.me:p;state='place';hud();
+  if(cpu&&p){state='wait';$('msg').textContent='Computer is choosing…';setTimeout(()=>place(cpuPick()),300);return}
+  $('msg').textContent=names()[p]+': place your '+(wave?'second marker, outside your circle':'first marker');
+}
+const blocked=q=>lures.some(m=>m.p==turn&&dist(m,q)<ZONE);
+function cpuPick(){
+  let pick,top=-1;
+  for(let i=0;i<80;i++){
+    const q={x:Math.random()*W,y:Math.random()*H,p:1};
+    if(blocked(q))continue;
+    const score=wave?[...grow([...lures,q]).values()].filter(v=>v.p==1).length:bugs.filter(b=>dist(b,q)<70).length;
+    if(score>top){top=score;pick=q}
+  }
+  return pick;
+}
+const key=p=>'r'+round+'w'+wave+'p'+p;
+function tryApply(){
+  if(!net||state!='wait')return;
+  const a=net.moves[key(0)],b=net.moves[key(1)];
+  if(!a||!b)return;
+  lures.push({...a,p:0},{...b,p:1});pending=[];spread();
+}
+function place(q){
+  if(blocked(q)){$('msg').textContent=names()[turn]+': that is inside your circle. Pick another spot';return}
+  pending.push({x:q.x,y:q.y,p:turn});
+  if(net){
+    state='wait';$('msg').textContent='Waiting for the other player…';
+    net.ref.update({['moves.'+key(net.me)]:{x:q.x,y:q.y}}).catch(e=>$('msg').textContent=e.message);
+    return tryApply();
+  }
+  if(!turn)return ask(1);
+  lures.push(...pending);pending=[];
+  for(const b of bugs)delete b.link;
+  spread();
+}
+function spread(){
+  const res=grow(lures);end=0;t=0;heard=0;state='grow';
+  for(const [b,v] of res){
+    const o=b.link;
+    if(o){o.old=true;if(o.p==v.p&&o.from==v.from)continue;b.next=v}else b.link=v;
+    end=Math.max(end,v.at);
+  }
+  $('msg').textContent='Spreading…';
+}
+function finish(){
+  if(!wave){wave=1;return ask(0)}
+  total[0]+=now[0];total[1]+=now[1];state='done';hud();
+  if(round==10&&net)net.over(total);
+  const n=names(),[a,b]=total;
+  $('msg').textContent=round<10?n[0]+' claimed '+now[0]+', '+n[1]+' claimed '+now[1]:(a==b?'It’s a tie!':n[a>b?0:1]+' wins!');
+  if(round<10)setTimeout(()=>{if(state=='done'){round++;newRound()}},2500);
+  else{$('next').textContent='Play again';$('next').hidden=false}
+}
+let ac,muted=false,beat=0,lastPop=0,heard=0;
+function tone(f,len,vol,type){
+  if(!ac||muted)return;
+  const o=ac.createOscillator(),g=ac.createGain(),s=ac.currentTime;
+  o.type=type;o.frequency.value=f;
+  g.gain.setValueAtTime(vol,s);g.gain.exponentialRampToValueAtTime(.001,s+len);
+  o.connect(g);g.connect(ac.destination);o.start(s);o.stop(s+len);
+}
+function pop(n){const s=performance.now();if(s-lastPop>30){lastPop=s;tone(420+n*12,.09,.08,'triangle')}}
+function music(){
+  const tune=[392,0,494,587,0,494,440,0,330,0,392,494,0,440,392,0],f=tune[beat%16];
+  if(f)tone(f,.6,.035,'sine');
+  if(beat%8==0)tone(beat%16?110:98,1.8,.06,'sine');
+  beat++;
+}
+function audio(){
+  const A=window.AudioContext||window.webkitAudioContext;
+  if(!ac&&A){ac=new A();setInterval(music,280)}
+  if(ac)ac.resume();
+}
+$('mute').onclick=()=>{muted=!muted;$('mute').textContent=muted?'Turn sound on':'Turn sound off';audio()};
+function start(solo){audio();if(net){net.stop();net=null}cpu=solo;total=[0,0];round=1;$('cover').hidden=true;newRound()}
+$('two').onclick=()=>start(false);$('solo').onclick=()=>start(true);
+$('next').onclick=()=>{if(round<10){round++;newRound()}else{$('next').hidden=true;state='idle';$('cover').hidden=false}};
+$('c').onpointerdown=e=>{
+  if(state!='place')return;
+  const r=$('c').getBoundingClientRect();
+  place({x:(e.clientX-r.left)/r.width*W,y:(e.clientY-r.top)/r.height*H});
+};
+function dot(o,r,c){x.fillStyle=c;x.beginPath();x.arc(o.x,o.y,r,0,7);x.fill()}
+function firefly(b,l){
+  const c=l?COL[l.p]:'#e9ff70',glow=.8+.2*Math.sin(last/180+b.vx);
+  x.globalAlpha=.18*glow;dot({x:b.x,y:b.y+2},9,c);x.globalAlpha=1;
+  x.fillStyle='#dceaff55';
+  for(const d of [-1,1]){x.beginPath();x.ellipse(b.x+d*3.5,b.y-2,4,2,d*-.6,0,7);x.fill()}
+  dot({x:b.x,y:b.y-3},2,'#8d7a66');dot({x:b.x,y:b.y+2},3.2*glow,c);
+  if(l&&state=='grow'){const a=(t-l.at)/.2;if(a>=0&&a<1){x.globalAlpha=1-a;x.strokeStyle=c;x.lineWidth=2;x.beginPath();x.arc(b.x,b.y,4+a*12,0,7);x.stroke();x.globalAlpha=1}}
+}
+function step(dt){
+  if(state=='grow'||state=='watch')for(const b of bugs){
+    if(b.link&&t>=b.link.at)continue;
+    b.x+=b.vx*dt;b.y+=b.vy*dt;
+    if(b.x<8||b.x>W-8)b.vx*=-1;
+    if(b.y<8||b.y>H-8)b.vy*=-1;
+    b.x=Math.max(8,Math.min(W-8,b.x));b.y=Math.max(8,Math.min(H-8,b.y));
+  }
+  t+=dt;
+  if(state=='watch'&&t>=2)ask(0);
+  if(state=='grow'){
+    now=[0,0];
+    for(const b of bugs){
+      if(b.next&&t>=b.next.at){b.link=b.next;delete b.next}
+      const l=b.link;if(l&&(l.old||t>=l.at))now[l.p]++;
+    }
+    if(now[0]+now[1]>heard){heard=now[0]+now[1];pop(heard)}
+    hud();if(t>end+.2)finish();
+  }
+}
+function draw(ms){
+  acc+=Math.min((ms-last)/1000,.25)||0;last=ms;
+  while(acc>=1/60){step(1/60);acc-=1/60}
+  x.setTransform(2,0,0,2,0,0);x.clearRect(0,0,W,H);
+  for(const m of lures){dot(m,ZONE,COL[m.p]+'22')}
+  x.lineCap='round';
+  for(const b of bugs){
+    for(const l of [b.link,b.next]){
+      const growing=l&&state=='grow'&&!l.old;
+      if(!l||(growing&&t<l.start))continue;
+      const f=growing?Math.min(1,(t-l.start)/(l.at-l.start)):1;
+      x.strokeStyle=COL[l.p];x.beginPath();x.moveTo(l.from.x,l.from.y);x.lineTo(l.from.x+(b.x-l.from.x)*f,l.from.y+(b.y-l.from.y)*f);
+      x.globalCompositeOperation='lighter';
+      const hum=1+.08*Math.sin(last/60);
+      for(const [w,a] of [[15,.1],[9,.25],[5,.9]]){x.globalAlpha=a;x.lineWidth=w*hum;x.stroke()}
+      x.globalCompositeOperation='source-over';x.globalAlpha=1;
+      x.strokeStyle='#fff';x.lineWidth=2;x.stroke();
+    }
+  }
+  for(const b of bugs){
+    const l=b.link,got=l&&(state!='grow'||l.old||t>=l.at);
+    firefly(b,got?l:null);
+  }
+  for(const m of net?[...lures,...pending]:lures){dot(m,11,'#fff');dot(m,6,COL[m.p])}
+  requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);hud();
+</script><script src="online.js"></script>
+</body></html>
