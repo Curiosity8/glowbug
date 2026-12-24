@@ -22,6 +22,7 @@ button{font:600 1.1rem Fredoka,system-ui,sans-serif;padding:12px 24px;border:0;b
 </style></head><body><main>
 <header><span id="a"></span><span id="r"></span><span id="b"></span></header>
 <p id="msg" aria-live="polite"></p>
+<p id="timer" style="font-size:1.3rem;font-weight:600"></p>
 <div class="board"><canvas id="c" width="900" height="720"></canvas>
 <div id="cover"><h1>Glowbug Tug</h1><div>Place markers. Claim the most fireflies over 10 rounds.</div>
 <button id="two">Play with a friend</button><button id="solo">Play against the computer</button>
@@ -205,5 +206,24 @@ function draw(ms){
   requestAnimationFrame(draw);
 }
 requestAnimationFrame(draw);hud();
-</script><script src="online.js"></script>
+</script><script>
+// 60 seconds per marker. When time runs out, a random legal spot is chosen.
+const TURN=60;
+let due=0,slot='',rang=0;
+setInterval(()=>{
+  const el=$('timer');
+  if(state!='place'){due=0;el.textContent='';return}
+  const k=round+'-'+wave+'-'+turn;
+  if(!due||k!=slot){slot=k;due=Date.now()+TURN*1000;rang=0}
+  const sec=Math.max(0,Math.ceil((due-Date.now())/1000));
+  el.textContent='⏱ '+sec+'s';el.style.color=sec<=5?'#ff6b6b':'';
+  if(sec&&sec<=5&&sec!=rang){rang=sec;tone(880,.12,.07,'square')}
+  if(!sec){
+    due=0;let q;
+    do q={x:10+Math.random()*(W-20),y:10+Math.random()*(H-20)};while(blocked(q));
+    place(q);
+  }
+},250);
+</script>
+<script src="online.js"></script>
 </body></html>
