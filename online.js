@@ -21,11 +21,44 @@ const nick=()=>(auth.currentUser.displayName||'Player').split(' ')[0].slice(0,16
 const leave=el('button','Leave game (you lose)',document.querySelector('main'),()=>{if(room&&confirm('Forfeit this game?'))end(1-room.me,'forfeit')});
 leave.hidden=true;
 
+// Chat: one room for the lobby, and a private one for each match.
+const panel=el('div','',document.body),toggle=el('button','💬 Chat',document.body,()=>{panel.hidden=!panel.hidden;toggle.textContent='💬 Chat';logBox.scrollTop=logBox.scrollHeight});
+toggle.style.cssText='position:fixed;right:10px;bottom:calc(10px + env(safe-area-inset-bottom,0px));z-index:31;padding:10px 16px';
+panel.style.cssText='position:fixed;right:10px;bottom:calc(64px + env(safe-area-inset-bottom,0px));z-index:30;width:min(300px,88vw);background:#12223a;border:1px solid #ffffff33;border-radius:16px;padding:10px;text-align:left';
+const title=el('b','',panel),logBox=el('div','',panel);
+logBox.style.cssText='height:200px;overflow-y:auto;margin:8px 0;overflow-wrap:anywhere;font-size:.95rem';
+const input=el('input','',panel);input.maxLength=200;input.placeholder='Say something';
+input.style.cssText='width:100%;box-sizing:border-box;padding:8px;font:inherit;font-size:16px;border-radius:8px;border:0';
+let channel=null,unChat=null,sent=0;
+panel.hidden=true;toggle.hidden=true;
+function chat(id){
+  if(id===channel)return;
+  channel=id;if(unChat)unChat();unChat=null;logBox.replaceChildren();input.value='';
+  toggle.hidden=!id;if(!id){panel.hidden=true;return}
+  title.textContent=id=='lobby'?'Lobby chat':'Match chat';
+  let first=true;
+  unChat=db.collection('chats').doc(id).collection('messages').orderBy('at','desc').limit(30).onSnapshot(q=>{
+    logBox.replaceChildren();
+    for(const d of q.docs.slice().reverse()){const m=d.data(),line=el('div','',logBox);el('b',m.name+': ',line);el('span',m.text,line)}
+    logBox.scrollTop=logBox.scrollHeight;
+    if(!first&&panel.hidden&&q.docChanges().some(c=>c.type=='added'&&c.doc.data().uid!=auth.currentUser?.uid))toggle.textContent='💬 New message';
+    first=false;
+  },fail);
+}
+input.onkeydown=e=>{
+  // isComposing: don't send while Korean or other input is still being typed.
+  if(e.key!='Enter'||e.isComposing)return;
+  const text=input.value.trim();if(!text||!channel||Date.now()-sent<1000)return;
+  sent=Date.now();input.value='';
+  db.collection('chats').doc(channel).collection('messages').add({uid:auth.currentUser.uid,name:nick(),text,at:now()}).catch(fail);
+};
+
 function showLobby(msg){
   if(room){room.un();clearInterval(room.beat);clearInterval(room.count);room=null}
   if(net){net=null;state='idle'}
   leave.hidden=true;$('cover').hidden=false;lobby.replaceChildren();if(unList)unList();
   const u=auth.currentUser;say(msg||(u?'Lobby: '+nick():'Sign in to play online'));
+  chat(u?'lobby':null);
   if(!u)return;
   lobby.className='lb';
   const top=el('div','',lobby);top.className='row';
@@ -91,6 +124,7 @@ function watch(ref,me){
   },fail);
 }
 function countdown(){
+  chat(room.ref.id);
   let n=5;
   const tick=()=>{
     if(!n){clearInterval(room.count);return begin()}
